@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/md5"
 	"errors"
 	"fmt"
 	"fundamental/pkg/middlewares"
@@ -96,8 +98,42 @@ func service() http.Handler {
 func handleBinaryUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
 	defer r.Body.Close() // It's good practice to close the request body.
+	checksum := r.Header.Get("X-Checksum")
 
-	filename, err := saveToTempFile(r.Body)
+	buf, err := io.ReadAll(r.Body)
+	if err != nil {
+		log.Error().
+			Err(err).
+			Msg("can not read request body")
+
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	rd1 := io.NopCloser(bytes.NewBuffer(buf))
+	rd2 := io.NopCloser(bytes.NewBuffer(buf))
+	defer rd1.Close()
+	defer rd2.Close()
+
+	hash := md5.New()
+	if _, err := io.Copy(hash, rd1); err != nil {
+		log.Error().
+			Err(err).
+			Msg("can not compute hash")
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	hashVal := fmt.Sprintf("%x", hash.Sum(nil))
+
+	if checksum != hashVal {
+		log.Error().
+			Str("expected", checksum).
+			Str("actual", hashVal).
+			Msg("checksum mismatch")
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+
+	filename, err := saveToTempFile(rd2)
 	if err != nil {
 		// Check if the error is due to the request body being too large.
 		writeEntityTooLarge(err, w)
@@ -124,6 +160,17 @@ func handleTestUploadBinary(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	hash := md5.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		log.Error().
+			Err(err).
+			Str("file", f.Name()).
+			Msg("can not compute hash")
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	hashVal := fmt.Sprintf("%x", hash.Sum(nil))
+
 	req, err := http.NewRequest(http.MethodPost, "http://localhost:8080/binary-upload", f)
 	if err != nil {
 		log.Error().
@@ -135,6 +182,7 @@ func handleTestUploadBinary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Header.Set("Content-Type", "application/offset+octet-stream")
+	req.Header.Set("X-Checksum", hashVal)
 	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {

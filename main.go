@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/md5"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"fundamental/pkg/middlewares"
@@ -100,29 +100,10 @@ func handleBinaryUpload(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close() // It's good practice to close the request body.
 	checksum := r.Header.Get("X-Checksum")
 
-	buf, err := io.ReadAll(r.Body)
-	if err != nil {
-		log.Error().
-			Err(err).
-			Msg("can not read request body")
-
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	rd1 := io.NopCloser(bytes.NewBuffer(buf))
-	rd2 := io.NopCloser(bytes.NewBuffer(buf))
-	defer rd1.Close()
-	defer rd2.Close()
-
 	hash := md5.New()
-	if _, err := io.Copy(hash, rd1); err != nil {
-		log.Error().
-			Err(err).
-			Msg("can not compute hash")
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	hashVal := fmt.Sprintf("%x", hash.Sum(nil))
+	tee := io.TeeReader(r.Body, hash)
+
+	hashVal := hex.EncodeToString(hash.Sum(nil))
 
 	if checksum != hashVal {
 		log.Error().
@@ -133,7 +114,7 @@ func handleBinaryUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filename, err := saveToTempFile(rd2)
+	filename, err := saveToTempFile(tee)
 	if err != nil {
 		// Check if the error is due to the request body being too large.
 		writeEntityTooLarge(err, w)
@@ -161,17 +142,10 @@ func handleTestUploadBinary(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	hash := md5.New()
-	if _, err := io.Copy(hash, f); err != nil {
-		log.Error().
-			Err(err).
-			Str("file", f.Name()).
-			Msg("can not compute hash")
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	hashVal := fmt.Sprintf("%x", hash.Sum(nil))
+	tee := io.TeeReader(f, hash)
+	hashVal := hex.EncodeToString(hash.Sum(nil))
 
-	req, err := http.NewRequest(http.MethodPost, "http://localhost:8080/binary-upload", f)
+	req, err := http.NewRequest(http.MethodPost, "http://localhost:8080/binary-upload", tee)
 	if err != nil {
 		log.Error().
 			Err(err).
@@ -194,10 +168,14 @@ func handleTestUploadBinary(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
-	log.Debug().
-		Str("file", f.Name()).
-		Int("status_code", resp.StatusCode).
-		Msg("file Uploaded")
+	if resp.StatusCode != http.StatusNoContent {
+		log.Debug().
+			Str("file", f.Name()).
+			Int("status_code", resp.StatusCode).
+			Msg("file upload failed")
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 
 	w.WriteHeader(http.StatusNoContent)
 }

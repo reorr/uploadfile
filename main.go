@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"fundamental/pkg/middlewares"
 	"io"
@@ -109,23 +110,25 @@ func handleBinaryUpload(w http.ResponseWriter, r *http.Request) {
 			Str("expected", checksum).
 			Str("actual", hashVal).
 			Msg("checksum mismatch")
-		w.WriteHeader(http.StatusBadRequest)
+		writeMessage(w, http.StatusBadRequest, "checksum mismatch")
 		return
 	}
 
 	filename, err := saveToTempFile(tee)
 	if err != nil {
 		// Check if the error is due to the request body being too large.
-		writeEntityTooLarge(err, w)
+		if isEntityTooLarge(err, w) {
+			return
+		}
 		// Any other error is a server-side issue.
 		log.Error().
 			Err(err).Msg("can not save file")
-		w.WriteHeader(http.StatusInternalServerError)
+		writeMessage(w, http.StatusInternalServerError, "can not save file")
 		return
 	}
 	defer os.Remove(filename)
 
-	w.WriteHeader(http.StatusNoContent)
+	writeMessage(w, http.StatusNoContent, "file uploaded")
 }
 
 func handleTestUploadBinary(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +153,7 @@ func handleTestUploadBinary(w http.ResponseWriter, r *http.Request) {
 			Err(err).
 			Str("file", f.Name()).
 			Msg("can not create request")
-		w.WriteHeader(http.StatusInternalServerError)
+		writeMessage(w, http.StatusInternalServerError, "can not create request")
 		return
 	}
 
@@ -162,7 +165,7 @@ func handleTestUploadBinary(w http.ResponseWriter, r *http.Request) {
 		log.Error().
 			Err(err).
 			Msg("can not send request")
-		w.WriteHeader(http.StatusInternalServerError)
+		writeMessage(w, http.StatusInternalServerError, "can not send request")
 		return
 	}
 	defer resp.Body.Close()
@@ -172,11 +175,11 @@ func handleTestUploadBinary(w http.ResponseWriter, r *http.Request) {
 			Str("file", f.Name()).
 			Int("status_code", resp.StatusCode).
 			Msg("file upload failed")
-		w.WriteHeader(http.StatusInternalServerError)
+		writeMessage(w, http.StatusInternalServerError, "file upload failed")
 		return
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	writeMessage(w, http.StatusNoContent, "file uploaded")
 }
 
 func handleFormDataUpload(w http.ResponseWriter, r *http.Request) {
@@ -184,10 +187,12 @@ func handleFormDataUpload(w http.ResponseWriter, r *http.Request) {
 	err := r.ParseMultipartForm(5 << 20)            // 5 MB max memory for file parts
 	if err != nil {
 		// Check if the error is due to the request body being too large.
-		writeEntityTooLarge(err, w)
+		if isEntityTooLarge(err, w) {
+			return
+		}
 		// Otherwise, it's a general parsing error.
 		log.Error().Err(err).Msg("can not parse multipart form")
-		w.WriteHeader(http.StatusBadRequest)
+		writeMessage(w, http.StatusBadRequest, "can not parse multipart form")
 		return
 	}
 	defer r.MultipartForm.RemoveAll()
@@ -197,7 +202,7 @@ func handleFormDataUpload(w http.ResponseWriter, r *http.Request) {
 		log.Error().
 			Err(err).
 			Msg("can not get form file")
-		w.WriteHeader(http.StatusBadRequest)
+		writeMessage(w, http.StatusBadRequest, "can not get form file")
 		return
 	}
 	defer file.Close()
@@ -208,12 +213,12 @@ func handleFormDataUpload(w http.ResponseWriter, r *http.Request) {
 			Err(err).
 			Msg("can not save file")
 
-		w.WriteHeader(http.StatusInternalServerError)
+		writeMessage(w, http.StatusInternalServerError, "can not save file")
 		return
 	}
 	defer os.Remove(filename)
 
-	w.WriteHeader(http.StatusNoContent)
+	writeMessage(w, http.StatusNoContent, "file uploaded")
 }
 
 func saveToTempFile(file io.Reader) (string, error) {
@@ -236,8 +241,23 @@ func saveToTempFile(file io.Reader) (string, error) {
 	return f.Name(), nil
 }
 
-func writeEntityTooLarge(err error, w http.ResponseWriter) {
+func isEntityTooLarge(err error, w http.ResponseWriter) bool {
 	if _, ok := err.(*http.MaxBytesError); ok {
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		writeMessage(w, http.StatusRequestEntityTooLarge, "request body too large")
+		return true
 	}
+	return false
+}
+
+func writeMessage(w http.ResponseWriter, status int, msg string) {
+	var j struct {
+		Msg string `json:"message"`
+	}
+
+	j.Msg = msg
+
+	w.Header().Add("content-type", "application/json")
+	w.WriteHeader(status)
+
+	json.NewEncoder(w).Encode(j)
 }

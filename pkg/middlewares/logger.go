@@ -20,6 +20,7 @@ func LoggerMiddleware(next http.Handler) http.Handler {
 
 		// Log request details
 		log.Info().
+			Str("request_id", middleware.GetReqID(r.Context())).
 			Str("method", r.Method).
 			Str("path", r.URL.Path).
 			Int("status", ww.Status()).

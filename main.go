@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"fundamental/pkg/middlewares"
 	"io"
@@ -238,8 +237,7 @@ func saveToTempFile(file io.Reader) (string, error) {
 }
 
 func writeEntityTooLarge(err error, w http.ResponseWriter) {
-	var maxBytesErr *http.MaxBytesError
-	if errors.As(err, &maxBytesErr) {
+	if _, ok := err.(*http.MaxBytesError); ok {
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 	}
 }
